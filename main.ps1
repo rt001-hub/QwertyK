@@ -439,11 +439,11 @@ $MainItems = @(
     New-MenuItem -DisplayName "Установка и удаление" -ClickAction {
         Invoke-Menu -Title "Главное меню > Установка и удаление" -StaticItems $InstallItems
     }
-    New-MenuItem -DisplayName ("Настройка интервалов и списка устройств" + $script:SshSuffix) -ClickAction $(if ($script:CanUseSSH) {
+    New-MenuItem -DisplayName ("Текущее состояние и настройка" + $script:SshSuffix) -ClickAction $(if ($script:CanUseSSH) {
         {
             # проверяем сессию сразу при входе в ветку Настройки
             if (-not (Connect-Mikrotik)) { return }
-            Invoke-Menu -Title "Главное меню > Настройка" -StaticItems $SettingsItems
+            Invoke-Menu -Title "Главное меню > Текущее состояние и настройка" -StaticItems $SettingsItems
         }
     })
     New-MenuItem -DisplayName ("Сохраненные учетные данные" + $script:SshSuffix) -ClickAction $(if ($script:CanUseSSH) {

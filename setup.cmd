@@ -1,4 +1,4 @@
-﻿:: QwertyK v2.0
+:: QwertyK v2.0
 @echo off
 chcp 866 >nul
 

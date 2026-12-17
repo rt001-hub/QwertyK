@@ -390,9 +390,9 @@
         
         # создаем шейпер
         :if ([:len [/queue simple find]] = 0) do={
-            /queue simple add name=$queueNameManagedDevices packet-marks=$rulePacketMarkShaper target=$bridgeNameLAN max-limit=0/128k
+            /queue simple add name=$queueNameManagedDevices packet-marks=$rulePacketMarkShaper target=$bridgeNameLAN max-limit=0/160k
         } else={
-            /queue simple add name=$queueNameManagedDevices packet-marks=$rulePacketMarkShaper target=$bridgeNameLAN max-limit=0/128k place-before=([find]->0)
+            /queue simple add name=$queueNameManagedDevices packet-marks=$rulePacketMarkShaper target=$bridgeNameLAN max-limit=0/160k place-before=([find]->0)
         }
         
         # для начала нам надо проверить, включен ли fasttrack
