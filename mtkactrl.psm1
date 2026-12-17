@@ -40,14 +40,6 @@ function Connect-MikrotikSession {
         return $Session
     }
 
-    Clear-Host
-    Write-Host "===========================================================================" -ForegroundColor DarkGray
-    Write-Host " Подключение к MikroTik" -ForegroundColor White
-    Write-Host "===========================================================================" -ForegroundColor DarkGray
-    Write-Host ""
-#    Write-Host "Для выполнения этой команды необходимо подключение к MikroTik" -ForegroundColor Yellow
-#    Write-Host ""
-
     # проверка наличия и при необходимости установка NuGet / Posh-SSH
     if (-not (Get-Module -ListAvailable -Name Posh-SSH)) {
         if (-not (Confirm-Action -Title "Модуль Posh-SSH не установлен" -Message "Установить модуль Posh-SSH из PowerShell Gallery сейчас?" -DefaultYes)) {

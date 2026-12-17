@@ -39,8 +39,11 @@ function Connect-Mikrotik {
         }
     }
 
-    $script:Session = Connect-MikrotikSession -Session $script:Session -TargetIp $TargetIp -CredFilePath $CredFilePath
+    if ($null -eq $script:Session -or -not $script:Session.Connected) {
+        Show-TuiHeader -Title "Подключение к MikroTik" -Badge $script:HostBadge
+    }
 
+    $script:Session = Connect-MikrotikSession -Session $script:Session -TargetIp $TargetIp -CredFilePath $CredFilePath
 
     if ($null -ne $script:Session -and $script:Session.Connected) {
         $DeviceInfo = Get-MikrotikDeviceInfo -Session $script:Session
@@ -77,15 +80,16 @@ function Show-BootMenu {
         [Math]::Max(0, $Items.Count - 1)
     }
 
+    # если попали на пустую строку-разделитель, сдвигаем курсор вверх на рабочий пункт
+    while ($SelectedIndex -gt 0 -and -not $Items[$SelectedIndex].Text) {
+        $SelectedIndex--
+    }
+
     [Console]::CursorVisible = $false
 
     try {
         while ($true) {
-            Clear-Host
-            Write-Host "================================================================================" -ForegroundColor DarkGray
-            Write-Host " QwertyK: $Title $HostBadge" -ForegroundColor White
-            Write-Host "================================================================================" -ForegroundColor DarkGray
-            Write-Host ""
+            Show-TuiHeader -Title $Title -Badge $script:HostBadge
 
             for ($i = 0; $i -lt $Items.Count; $i++) {
                 $Item = $Items[$i]
@@ -270,6 +274,7 @@ function Invoke-Menu {
             if (Confirm-Action -Title "Удаление элемента" -Message "Вы действительно хотите удалить этот элемент?") {
                 & $Selected.DeleteAction $Selected.Key
                 Write-Host "Элемент удален!" -ForegroundColor Green
+                $LastIndex = [Math]::Max(0, $LastIndex - 1)
                 Start-Sleep -Milliseconds 1500
             }
             continue
@@ -395,7 +400,8 @@ $InstallItems = @(
 $SettingsItems = @(
 
     New-MenuItem -DisplayName "Текущее состояние и настройка параметров" -ClickAction {
-        Invoke-Menu -Title "Настройка > Интервалы и параметры" -FetchCommand {
+        param($Item)
+        Invoke-Menu -Title "$($Item.DisplayName)" -FetchCommand {
             # получаем данные из модуля и превращаем в элементы меню
             $Params = Get-MikrotikSettings -Session $script:Session
             if ($null -eq $Params) { return $null }
@@ -410,7 +416,8 @@ $SettingsItems = @(
     }
 
     New-MenuItem -DisplayName "Список управляемых устройств" -ClickAction {
-        Invoke-Menu -Title "Настройка > Управляемые устройства" -FetchCommand {
+        param($Item)
+        Invoke-Menu -Title "$($Item.DisplayName)" -FetchCommand {
             # получаем данные из модуля и превращаем в элементы меню
             $Devices = Get-MikrotikManagedDevices -Session $script:Session
             if ($null -eq $Devices) { return $null }
@@ -437,18 +444,21 @@ $SettingsItems = @(
 ######################## ПУНКТЫ ГЛАВНОГО МЕНЮ ########################
 $MainItems = @(
     New-MenuItem -DisplayName "Установка и удаление" -ClickAction {
-        Invoke-Menu -Title "Главное меню > Установка и удаление" -StaticItems $InstallItems
+        param($Item)
+        Invoke-Menu -Title "Главное меню > $($Item.DisplayName)" -StaticItems $InstallItems
     }
     New-MenuItem -DisplayName ("Текущее состояние и настройка" + $script:SshSuffix) -ClickAction $(if ($script:CanUseSSH) {
         {
+            param($Item)
             # проверяем сессию сразу при входе в ветку Настройки
             if (-not (Connect-Mikrotik)) { return }
-            Invoke-Menu -Title "Главное меню > Текущее состояние и настройка" -StaticItems $SettingsItems
+            Invoke-Menu -Title "Главное меню > $($Item.DisplayName)" -StaticItems $SettingsItems
         }
     })
     New-MenuItem -DisplayName ("Сохраненные учетные данные" + $script:SshSuffix) -ClickAction $(if ($script:CanUseSSH) {
         {
-            Invoke-Menu -Title "Главное меню > Сохраненные учетные данные" -FetchCommand {
+            param($Item)
+            Invoke-Menu -Title "Главное меню > $($Item.DisplayName)" -FetchCommand {
                 foreach ($Item in (Get-SavedMikrotikCredentials)) {
                     $DelAction = if (-not $Item.IsReadOnly) {
                         { param($k) Remove-SavedMikrotikCredential -Key $k }

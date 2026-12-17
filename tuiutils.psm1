@@ -3,6 +3,19 @@
 # QwertyK v2.0
 ######################################################################
 
+function Show-TuiHeader {
+    param (
+        [string]$Title,
+        [string]$Badge = $null
+    )
+
+    Clear-Host
+    Write-Host "================================================================================" -ForegroundColor DarkGray
+    Write-Host " QwertyK: $Title $Badge" -ForegroundColor White
+    Write-Host "================================================================================" -ForegroundColor DarkGray
+    Write-Host ""
+}
+
 function Read-FormattedInput {
     param (
         [Parameter(Mandatory)]
