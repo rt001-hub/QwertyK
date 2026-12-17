@@ -4,7 +4,9 @@
 
 Управляет доступом в интернет и временем работы за компьютером. Все параметры, счетчики и списки устройств хранятся на самом роутере — внешние серверы или облачные сервисы не нужны.
 
-<img width="631" height="273" alt="Демонстрация меню QwertyK" src="https://github.com/user-attachments/assets/b544cd3b-94a1-455e-bd79-cf345e7aa2b0" />
+<p align="center">
+  <img width="631" height="273" alt="Демонстрация меню QwertyK" src="https://github.com/user-attachments/assets/b544cd3b-94a1-455e-bd79-cf345e7aa2b0" />
+</p>
 
 ---
 
