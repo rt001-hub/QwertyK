@@ -1,0 +1,27 @@
+name: Build Release Archive
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create clean ZIP archive
+        run: |
+          mkdir -p release_pkg
+          cp *.ps1 *.psm1 *.rsc *.cmd release_pkg/ 2>/dev/null || true
+          cd release_pkg
+          zip -r ../QwertyK-${{ github.ref_name }}.zip .
+
+      - name: Upload ZIP to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: QwertyK-${{ github.ref_name }}.zip
