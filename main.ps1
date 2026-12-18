@@ -54,7 +54,7 @@ function Connect-Mikrotik {
         }
 
         $script:MikrotikDeviceInfo = $DeviceInfo
-        $script:HostBadge = "[$($script:MikrotikDeviceInfo) $($script:Session.Credential.UserName)@$($script:Session.Host)]"
+        $script:HostBadge = "[$($DeviceInfo.BoardName):$($DeviceInfo.Identity) $($script:Session.Credential.UserName)@$($script:Session.Host)]"
         return $true
     }
 
@@ -272,10 +272,11 @@ function Invoke-Menu {
             if ($Selected.Key) { Write-Host "  Ключ: $($Selected.Key)" -ForegroundColor DarkGray }
 
             if (Confirm-Action -Title "Удаление элемента" -Message "Вы действительно хотите удалить этот элемент?") {
-                & $Selected.DeleteAction $Selected.Key
-                Write-Host "Элемент удален!" -ForegroundColor Green
-                $LastIndex = [Math]::Max(0, $LastIndex - 1)
-                Start-Sleep -Milliseconds 1500
+                if (& $Selected.DeleteAction $Selected.Key) {
+                    Write-Host "Элемент удален!" -ForegroundColor Green
+                    $LastIndex = [Math]::Max(0, $LastIndex - 1)
+                    Start-Sleep -Milliseconds 1500
+                }
             }
             continue
         }
@@ -297,9 +298,10 @@ function Invoke-Menu {
             }
 
             if ($null -ne $NewValue -and $NewValue -ne $Selected.Value) {
-                & $Selected.SetAction $Selected.Key $NewValue
-                Write-Host "Значение обновлено на '$NewValue'" -ForegroundColor Green
-                Start-Sleep -Milliseconds 1500
+                if (& $Selected.SetAction $Selected.Key $NewValue) {
+                    Write-Host "Значение обновлено на '$NewValue'" -ForegroundColor Green
+                    Start-Sleep -Milliseconds 1500
+                }
             }
         }
         # вариант 2: нет SetAction, но есть ClickAction -> выполняем действие
@@ -335,11 +337,12 @@ $InstallItems = @(
 
             if (-not(Confirm-Action -Title "Будет установлен скрипт QwertyK на MikroTik $script:HostBadge" -Message "Продолжить?")) { return }
 
-            Write-Host "`nУстановка..."
-
-            Install-MikrotikScript -Session $script:Session
-
-            Read-Host "`nГотово! Нажмите Enter"
+            if (Install-MikrotikScript -Session $script:Session -DeviceInfo $script:MikrotikDeviceInfo) {
+                Write-Host "`nГотово!"
+            } else {
+                Write-Host "`nУстановка скрипта отменена." -ForegroundColor Yellow
+            }
+            Read-Host "Нажмите Enter для возврата в меню"
         }
     })
 
@@ -355,9 +358,13 @@ $InstallItems = @(
 
             Write-Host "`nУдаление..."
 
-            Uninstall-MikrotikScript -Session $script:Session
-
-            Read-Host "`nГотово! Нажмите Enter"
+            if (Uninstall-MikrotikScript -Session $script:Session) {
+                Write-Host "`nГотово!"
+            } else {
+                Write-Host "`nЗавершено с ошибками."
+            }
+            
+            Read-Host "Нажмите Enter для возврата в меню"
         }
     })
 

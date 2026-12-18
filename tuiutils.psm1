@@ -105,6 +105,8 @@ function Read-FormattedInput {
     for ($i = 0; $i -lt $Count; $i++) { $Values.Add("") }
     $Current          = 0
 
+    $Overwrite = $false
+
     if ($DefaultValue) {
         if ($Sep -ne '') {
             $Parts = $DefaultValue -split [regex]::Escape($Sep)
@@ -125,7 +127,10 @@ function Read-FormattedInput {
                     break
                 }
             }
-            if ($Values[0]) { $Current = $Count - 1 }
+            if ($Values[0]) {
+                $Current   = 0
+                $Overwrite = $true
+            }
         }
     }
     
@@ -145,7 +150,9 @@ function Read-FormattedInput {
             $Offset += $Config.Sections[$i].Max + $Sep.Length
         }
         $CurMax = $Config.Sections[$Current].Max
-        $Offset += [Math]::Min($Values[$Current].Length, $CurMax - 1)
+        if (-not $Overwrite) {
+            $Offset += [Math]::Min($Values[$Current].Length, $CurMax - 1)
+        }
         [Console]::SetCursorPosition($StartLeft + $Offset, $StartTop)
 
         $KeyInfo = [Console]::ReadKey($true)
@@ -161,35 +168,44 @@ function Read-FormattedInput {
                 Write-Host ""
                 return $null
             }
+            'Delete' {
+                $Values[$Current] = ""
+                $Overwrite        = $false
+            }
             'Backspace' {
+                $Overwrite = $false
                 if (-not $Values[$Current] -and $Current -gt 0) { $Current-- }
                 if ($Values[$Current]) {
                     $Values[$Current] = $Values[$Current].Remove($Values[$Current].Length - 1)
                 }
             }
             'LeftArrow' {
-                if ($Current -gt 0) { $Current-- }
+                if ($Current -gt 0) {
+                    $Current--
+                    $Overwrite = ($Values[$Current].Length -gt 0)
+                }
             }
-            'RightArrow' {
+            { $_ -in 'RightArrow', 'Spacebar', 'Tab' -or ($Sep -ne '' -and $KeyInfo.KeyChar -eq $Sep) } {
                 if ($Current -lt ($Count - 1) -and $Values[$Current].Length -ge $Config.Sections[$Current].Min) {
                     $Current++
+                    $Overwrite = ($Values[$Current].Length -gt 0)
                 }
             }
             default {
                 $Char = $KeyInfo.KeyChar
                 $Sec  = $Config.Sections[$Current]
 
-                if (($Char -eq $Sep -or $Char -eq ' ') -and $Sep -ne '' -and $Values[$Current].Length -ge $Sec.Min -and $Current -lt ($Count - 1)) {
-                    $Current++
-                }
-                elseif ($Char -match '[0-9]' -and $Values[$Current].Length -lt $Sec.Max) {
-                    $Candidate = $Values[$Current] + $Char
-                    $NoBadZero = $Sec.LeadZero -or ($Values[$Current] -ne '0')
+                if ($Char -match '[0-9]' -and ($Overwrite -or $Values[$Current].Length -lt $Sec.Max)) {
+                    $Base      = if ($Overwrite) { "" } else { $Values[$Current] }
+                    $Candidate = $Base + $Char
+                    $NoBadZero = $Sec.LeadZero -or ($Base -ne '0')
 
                     if ([long]$Candidate -le $Sec.MaxVal -and $NoBadZero) {
                         $Values[$Current] = $Candidate
+                        $Overwrite        = $false
                         if ($Values[$Current].Length -eq $Sec.Max -and $Current -lt ($Count - 1)) {
                             $Current++
+                            $Overwrite = ($Values[$Current].Length -gt 0)
                         }
                     }
                 }

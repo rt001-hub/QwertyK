@@ -48,7 +48,7 @@ function Install-WindowsAgent {
     # копируем файл (если он запускается не из целевой папки)
     if ($SourcePath -ne $TargetPath) {
         Copy-Item -Path $SourcePath -Destination $TargetPath -Force -ErrorAction Stop
-        Write-Host "Файл скрипта скопирован в: $TargetPath"
+        Write-Host "Файл скрипта скопирован: $TargetPath"
     }
 
     $Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$TargetPath`" -TargetIp `"$SelectedIp`""
@@ -60,7 +60,7 @@ function Install-WindowsAgent {
     $Settings.ExecutionTimeLimit = "PT0S"
 
     $null = Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -User "NT AUTHORITY\SYSTEM" -RunLevel Highest -Force -ErrorAction Stop
-    Write-Host "Задача '$TaskName' успешно создана"
+    Write-Host "Задача $TaskName создана"
 
     # настройка прав доступа (ACL) на сам файл скрипта по новому пути
     $acl = Get-Acl -Path $TargetPath -ErrorAction Stop
@@ -75,11 +75,11 @@ function Install-WindowsAgent {
     $acl.AddAccessRule($ruleAdmins)
 
     Set-Acl -Path $TargetPath -AclObject $acl -ErrorAction Stop
-    Write-Host "Ограничение доступа к файлу установлены (только для SYSTEM и группы Администраторы)"
+    Write-Host "Ограничение доступа к файлу установлено (только для SYSTEM и группы Администраторы)"
 
     if (Confirm-Action -Message "Запустить только что созданное задание $TaskName?" -DefaultYes) {
         Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
-        Write-Host "Задание '$TaskName' успешно запущено"
+        Write-Host "Задание $TaskName запущено"
     }
 
     Write-Host "`nУстановка завершена"
@@ -107,7 +107,7 @@ function Uninstall-WindowsAgent {
         }
 
         $Task | Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop
-        Write-Host "Задача $TaskName успешно удалена из планировщика"
+        Write-Host "Задача $TaskName удалена из планировщика"
     } else {
         Write-Host "Задача $TaskName не найдена в планировщике"
     }
@@ -115,7 +115,7 @@ function Uninstall-WindowsAgent {
     # удаляем файл скрипта
     if (Test-Path -Path $TargetPath) {
         Remove-Item -Path $TargetPath -Force -ErrorAction Stop
-        Write-Host "Файл скрипта успешно удален: $TargetPath"
+        Write-Host "Файл скрипта удален: $TargetPath"
     } else {
         Write-Host "Файл скрипта $TargetPath не найден"
     }
@@ -128,7 +128,7 @@ function Uninstall-WindowsAgent {
 
         if ($items.Count -eq 0) {
             Remove-Item -Path $TargetDir -Force
-            Write-Host "Пустая папка $TargetDir успешно удалена"
+            Write-Host "Пустая папка $TargetDir удалена"
         } else {
             Write-Host "Не удалось удалить папку $TargetDir, она содержит другие файлы"
         }

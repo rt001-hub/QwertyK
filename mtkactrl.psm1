@@ -234,6 +234,8 @@ function Remove-SavedMikrotikCredential {
     if (Test-Path -Path $Key) {
         Remove-Item -Path $Key -Force -ErrorAction SilentlyContinue
     }
+
+    return $true
 }
 
 function Invoke-MikrotikSSHCommand {
@@ -245,7 +247,9 @@ function Invoke-MikrotikSSHCommand {
         [Parameter(Mandatory, Position = 1)]
         [string]$Command,
 
-        [int]$TimeOut = 10
+        [int]$TimeOut = 10,
+
+        [switch]$ExpectEmptyOutput
     )
 
     # достаем переданный -ErrorAction (если не передан — берем глобальный $ErrorActionPreference)
@@ -303,18 +307,185 @@ function Invoke-MikrotikSSHCommand {
         return $null
     }
 
-    # если команда упала на стороне RouterOS (ExitStatus != 0)
-    if ($null -ne $Result -and $Result.ExitStatus -ne 0) {
+    $OutText   = if ($null -ne $Result) { ($Result.Output -join '; ').Trim() } else { '' }
+    $HasFailed = ($null -ne $Result) -and (
+        ($Result.ExitStatus -ne 0) -or
+        ($ExpectEmptyOutput -and -not [string]::IsNullOrWhiteSpace($OutText))
+    )
+
+    # если команда упала на стороне RouterOS
+    if ($HasFailed) {
+        if ($CallerErrorAction -eq 'Stop') {
+            throw "Ошибка выполнения команды на MikroTik: $OutText"
+        }
         if ($CallerErrorAction -notin 'Stop', 'SilentlyContinue') {
-            $ErrText = ($Result.Output -join '; ').Trim()
-            Write-Host "`nКоманда на MikroTik завершилась с ошибкой (код $($Result.ExitStatus)): $ErrText" -ForegroundColor Yellow
+            $Msg = if ($OutText) { $OutText } else { "код $($Result.ExitStatus)" }
+            Write-Warning "`nКоманда на MikroTik завершилась с ошибкой: $Msg"
+            Write-Host "Текст команды:"
+            Write-Host "$Command" -ForegroundColor Yellow
+            Write-Host ""
             $null = Read-Host "Нажмите Enter для продолжения"
         }
+        return $null
     }
 
     return $Result
 }
 
+# проверка и синхронизация часов/часового пояса
+function Sync-MikrotikClock {
+    param (
+        [Parameter(Mandatory)]
+        $Session,
+
+        [Parameter(Mandatory)]
+        $DeviceInfo,
+
+        [int]$ToleranceSeconds = 120
+    )
+
+    Write-Host "`nПроверка настроек времени на MikroTik..."
+
+    # считаем смещение часового пояса компа в секундах и в формате +HH:mm
+    $Offset          = [System.TimeZoneInfo]::Local.BaseUtcOffset
+    $PcOffsetSeconds = [int]$Offset.TotalSeconds
+    $Sign            = if ($PcOffsetSeconds -lt 0) { "-" } else { "+" }
+    $PcOffsetStr     = "{0}{1:00}:{2:00}" -f $Sign, [Math]::Abs($Offset.Hours), [Math]::Abs($Offset.Minutes)
+
+    # забираем статус NTP, текущее смещение (в секундах) и время роутера
+    $Cmd  = ':put ("ntp=" . [/system ntp client get enabled])'
+    $Cmd += '; :put ("gmt-offset=" . [/system clock get gmt-offset])'
+    $Cmd += '; :put ("datetime=" . [/system clock get date] . " " . [/system clock get time])'
+
+    $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $Cmd
+    if ($null -eq $Result) { return $false }
+
+    $Data = ConvertFrom-KeyValueOutput -Lines $Result.Output
+
+    $IsNtpEnabled = ($Data['ntp'] -eq 'true')
+    $RawOffset    = [int64]$Data['gmt-offset']
+    if ($RawOffset -gt 0x7FFFFFFF) { $RawOffset -= 0x100000000 }
+    $RouterOffsetSeconds = [int]$RawOffset
+
+    # форматируем текущее смещение роутера для понятного вывода пользователю
+    $RouterSign      = if ($RouterOffsetSeconds -lt 0) { "-" } else { "+" }
+    $RouterTs        = [timespan]::FromSeconds([Math]::Abs($RouterOffsetSeconds))
+    $RouterOffsetStr = "{0}{1:00}:{2:00}" -f $RouterSign, $RouterTs.Hours, $RouterTs.Minutes
+
+    # парсим и сверяем время с учетом разницы часовых поясов
+    $RouterTimeStr  = $Data['datetime'].Trim()
+    $PcNow          = Get-Date
+    $RouterDateTime = [datetime]::MinValue
+    [string[]]$Formats = @("yyyy-MM-dd HH:mm:ss", "MMM/dd/yyyy HH:mm:ss")
+    $Culture        = [System.Globalization.CultureInfo]::InvariantCulture
+
+    if (-not [datetime]::TryParseExact($RouterTimeStr, $Formats, $Culture, [System.Globalization.DateTimeStyles]::None, [ref]$RouterDateTime)) {
+        Write-Host "`nНе удалось распознать формат времени с MikroTik: '$RouterTimeStr'." -ForegroundColor Yellow
+        return $false
+    }
+
+    $FormattedRouterTime = $RouterDateTime.ToString("HH:mm:ss dd.MM.yyyy")
+    $FormattedPcTime     = $PcNow.ToString("HH:mm:ss dd.MM.yyyy")
+    $OffsetDiffSeconds   = $PcOffsetSeconds - $RouterOffsetSeconds
+    $DiffSeconds         = [Math]::Abs(($PcNow - $RouterDateTime.AddSeconds($OffsetDiffSeconds)).TotalSeconds)
+
+    # запоминаем результаты проверок
+    $IsTimeOk   = ($DiffSeconds -le $ToleranceSeconds)
+    $IsOffsetOk = ($RouterOffsetSeconds -eq $PcOffsetSeconds)
+
+    if ($IsTimeOk) {
+        Write-Host "Время на MikroTik корректно ($FormattedRouterTime, GMT: $RouterOffsetStr)." -ForegroundColor Green
+    } else {
+        Write-Host "`nВремя на MikroTik ($FormattedRouterTime, GMT $RouterOffsetStr) отличается от времени ПК ($FormattedPcTime, GMT: $PcOffsetStr)." -ForegroundColor Yellow
+    }
+
+    # если пояс отличается -> предлагаем исправить
+    if (-not $IsOffsetOk) {
+        Write-Host "Часовой пояс на MikroTik ($RouterOffsetStr) отличается от пояса на этом ПК ($PcOffsetStr)." -ForegroundColor Yellow
+
+        if (Confirm-Action -Title "" -Message "Заменить часовой пояс MikroTik на ${PcOffsetStr}?" -DefaultYes) {
+            $cmd = "/system clock set time-zone-autodetect=no time-zone-name=manual; /system clock manual set time-zone=$PcOffsetStr"
+            $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd -ExpectEmptyOutput
+            if ($null -eq $Result) { return $false }
+
+            $RouterOffsetStr     = $PcOffsetStr
+            $RouterOffsetSeconds = $PcOffsetSeconds
+            Write-Host "Часовой пояс обновлен на $PcOffsetStr" -ForegroundColor Green
+        }
+    }
+
+    # если NTP выключен -> предлагаем исправить
+    $NeedWait = $false
+    if (-not $IsNtpEnabled) {
+        Write-Host "На MikroTik не включен NTP-клиент (автосинхронизация времени)." -ForegroundColor Yellow
+
+        if (Confirm-Action -Title "" -Message "Включить NTP-клиент (pool.ntp.org)?" -DefaultYes) {
+            $Cmd = if ($DeviceInfo.MajorVersion -eq 7) {
+                '/system ntp client set enabled=yes servers=0.pool.ntp.org,1.pool.ntp.org'
+            } else {
+                '/system ntp client set enabled=yes primary-ntp=[:resolve 0.pool.ntp.org] secondary-ntp=[:resolve 1.pool.ntp.org]'
+            }
+            $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $Cmd -ExpectEmptyOutput
+            if ($null -eq $Result) { return $false }
+
+            $IsNtpEnabled = $true
+            $NeedWait     = $true
+            Write-Host "NTP-клиент включен." -ForegroundColor Green
+        }
+    }
+
+    # если время изначально было корректным -> выходим успешно независимо от ответов
+    if ($IsTimeOk) { return $true }
+
+    # если время сбито, а NTP так и не включен -> уточним еще раз
+    if (-not $IsNtpEnabled) {
+        Write-Warning "Для корректной работы расписаний требуется точное время на MikroTik."
+        return (Confirm-Action -Title "" -Message "Вы действительно хотите продолжить установку без настройки времени?")
+    }
+
+    # ждем синхронизации и перепроверяем время после включения/перезапуска NTP
+    while ($true) {
+        if ($NeedWait) {
+            Write-Host "Ожидание синхронизации времени по сети..." -ForegroundColor DarkGray
+            Start-Sleep -Seconds 3
+        }
+
+        $Cmd = ':put ([/system clock get date] . " " . [/system clock get time])'
+        $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $Cmd
+        if ($null -eq $Result) { return $false }
+
+        $RouterTimeStr = ($Result.Output -join "").Trim()
+        $PcNow         = Get-Date
+
+        if ([datetime]::TryParseExact($RouterTimeStr, $Formats, $Culture, [System.Globalization.DateTimeStyles]::None, [ref]$RouterDateTime)) {
+            $FormattedRouterTime = $RouterDateTime.ToString("HH:mm:ss dd.MM.yyyy")
+            $FormattedPcTime     = $PcNow.ToString("HH:mm:ss dd.MM.yyyy")
+            $OffsetDiffSeconds   = $PcOffsetSeconds - $RouterOffsetSeconds
+            $DiffSeconds         = [Math]::Abs(($PcNow - $RouterDateTime.AddSeconds($OffsetDiffSeconds)).TotalSeconds)
+
+            if ($DiffSeconds -le $ToleranceSeconds) {
+                Write-Host "Время на MikroTik корректно ($FormattedRouterTime, GMT: $RouterOffsetStr)." -ForegroundColor Green
+                return $true
+            }
+
+            Write-Host "`nВремя на MikroTik ($FormattedRouterTime, GMT $RouterOffsetStr) отличается от времени ПК ($FormattedPcTime, GMT: $PcOffsetStr)." -ForegroundColor Yellow
+        } else {
+            Write-Host "`nНе удалось распознать формат времени с MikroTik: '$RouterTimeStr'." -ForegroundColor Yellow
+            return $false
+        }
+
+        if (-not (Confirm-Action -Title "Часы не синхронизированы. Иногда синхронизация может занять несколько секунд." -Message "Проверить повторно?" -DefaultYes)) {
+            return $false
+        }
+
+        # принудительно перезапускаем NTP клиент, чтобы роутер сразу выполнил запрос на сервер, не дожидаясь таймера
+        $cmd = "/system ntp client set enabled=no; /system ntp client set enabled=yes"
+        $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd -ExpectEmptyOutput
+        if ($null -eq $Result) { return $false }
+
+        $NeedWait = $true
+    }
+}
 
 #####################################################################
 # УСТАНОВКА И УДАЛЕНИЕ
@@ -326,14 +497,24 @@ function Install-MikrotikScript {
         [Parameter(Mandatory)]
         $Session,
 
+        [Parameter(Mandatory)]
+        $DeviceInfo,
+
         [string]$SourceScriptPath = (Join-Path $PSScriptRoot "mtkagent.rsc")
     )
 
+    $RscFileName = "mtkagent-deploy.rsc"
     if (-not (Test-Path -Path $SourceScriptPath)) {
         throw "Не найден исходный файл скрипта: $SourceScriptPath"
     }
 
-    $RscFileName      = "qwertyk-ma-deploy.rsc"
+    # проверяем и синхронизируем часы перед установкой
+    if (-not (Sync-MikrotikClock -Session $Session -DeviceInfo $DeviceInfo)) {
+        return $false
+    }
+
+    Write-Host "`nУстановка скрипта..."
+
     $LocalTempPath    = Join-Path ([System.IO.Path]::GetTempPath()) $RscFileName
     $RawCode    = [System.IO.File]::ReadAllText($SourceScriptPath, [System.Text.Encoding]::UTF8)
 
@@ -358,9 +539,7 @@ function Install-MikrotikScript {
         Set-SFTPItem -SessionId $SftpSession.SessionId -Path $LocalTempPath -Destination "/" -Force -ErrorAction Stop
 
         $ImportResult = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command "/import $RscFileName"
-        if ($ImportResult.ExitStatus -ne 0) {
-            throw "Ошибка импорта на MikroTik: $($ImportResult.Output -join '; ')"
-        }
+        if ($null -eq $ImportResult) { return $false }
     }
     finally {
         if ($null -ne $SftpSession) {
@@ -370,6 +549,8 @@ function Install-MikrotikScript {
         $null = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd -ErrorAction SilentlyContinue
         Remove-Item -Path $LocalTempPath -Force -ErrorAction SilentlyContinue
     }
+    
+    return $true
 }
 
 # удаление скрипта и артефактов с микротик
@@ -380,7 +561,9 @@ function Uninstall-MikrotikScript {
     )
 
     $cmd = ':global parentalControlUninstall true; /system script run "{0}"; /system script remove "{0}"' -f $TargetScriptName
-    $null = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd -ErrorAction SilentlyContinue
+
+    $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd -ExpectEmptyOutput
+    return ($null -ne $Result)
 
 }
 
@@ -418,6 +601,21 @@ function ConvertElapsedToEventTime {
 # ЧТЕНИЕ И ЗАПИСЬ ДАННЫХ
 #####################################################################
 
+# парсинг вывода ssh-команд формата "ключ=значение" в хеш-таблицу
+function ConvertFrom-KeyValueOutput {
+    param (
+        [string[]]$Lines
+    )
+
+    $KvMap = @{}
+    foreach ($Line in $Lines) {
+        if ($Line -match '^([^=]+)=(.*)$') {
+            $KvMap[$matches[1].Trim()] = $matches[2].Trim()
+        }
+    }
+    return $KvMap
+}
+
 # получение информации об устройстве MikroTik
 function Get-MikrotikDeviceInfo {
     param (
@@ -425,12 +623,26 @@ function Get-MikrotikDeviceInfo {
         $Session
     )
 
-    $cmd = ':put ([/system resource get board-name] . ": " . [/system identity get name])'
-    $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd
+    # забираем модель, версию и имя роутера за один проход в формате ключ=значение
+    $cmd  = ':put ("board=" . [/system resource get board-name])'
+    $cmd += '; :put ("version=" . [/system resource get version])'
+    $cmd += '; :put ("identity=" . [/system identity get name])'
 
+    $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd
     if ($null -eq $Result) { return $null }
 
-    return ($Result.Output -join "").Trim()
+    # сначала парсим вывод во временный словарь
+    $Data = ConvertFrom-KeyValueOutput -Lines $Result.Output
+
+    # вытаскиваем мажорную версию (6, 7 и т.д.), чтобы потом не парсить строку каждый раз
+    $MajorVer = if ($Data['version'] -match '^(\d+)\.') { [int]$matches[1] } else { 0 }
+
+    return [PSCustomObject]@{
+        BoardName    = $Data['board']
+        Identity     = $Data['identity']
+        Version      = $Data['version']
+        MajorVersion = $MajorVer
+    }
 }
 
 # получение параметров времени и общих настроек
@@ -464,29 +676,24 @@ function Get-MikrotikSettings {
     $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd
     if ($null -eq $Result) { return $null }
 
-    # сначала парсим все с роутера во временный словарь
-    $RawData = @{}
-    foreach ($Line in $Result.Output) {
-        if ($Line -match '^([^=]+)=(.*)$') {
-            $RawData[$matches[1].Trim()] = $matches[2].Trim()
-        }
-    }
+    # сначала парсим вывод во временный словарь
+    $Data = ConvertFrom-KeyValueOutput -Lines $Result.Output
 
     # переводим uptime старта сессии в реальное время ПК
-    if ($RawData.ContainsKey('parentalControlTrafficStartTime') -and $RawData.ContainsKey('diffTime')) {
-        $RawData['parentalControlTrafficStartTime'] = ConvertElapsedToEventTime -DiffTimeStr $RawData['diffTime']
+    if ($Data.ContainsKey('parentalControlTrafficStartTime') -and $Data.ContainsKey('diffTime')) {
+        $Data['parentalControlTrafficStartTime'] = ConvertElapsedToEventTime -DiffTimeStr $Data['diffTime']
     }
 
     # собираем итоговый массив в порядке ключей из $SettingsMeta
     $Items = @(
         foreach ($Key in $SettingsMeta.Keys) {
             # если переменной нет на роутере - пропускаем (сохраняем прежнее поведение)
-            if (-not $RawData.ContainsKey($Key)) { continue }
+            if (-not $Data.ContainsKey($Key)) { continue }
 
             $Meta       = $SettingsMeta[$Key]
             $IsReadOnly = [bool]$Meta.ReadOnly
 
-            $RawVal     = $RawData[$Key]
+            $RawVal     = $Data[$Key]
             $DisplayVal = if ($Meta.DisplayMap -and $Meta.DisplayMap.ContainsKey($RawVal)) {
                 $Meta.DisplayMap[$RawVal]
             } else {
@@ -496,7 +703,7 @@ function Get-MikrotikSettings {
             [PSCustomObject]@{
                 DisplayName  = $Meta.Label
                 Key          = $Key
-                Value        = $RawData[$Key]
+                Value        = $Data[$Key]
                 DisplayValue = $DisplayVal
                 IsReadOnly   = $IsReadOnly
                 InputType    = $Meta.Type
@@ -522,17 +729,16 @@ function Set-MikrotikParam {
     $Meta = $SettingsMeta[$Key]
     if (-not $Meta) {
         Write-Warning "Неизвестный параметр: $Key"
-        return
+        return $false
     }
 
-    $SetCmd = switch ($Meta.Storage) {
+    $Cmd = switch ($Meta.Storage) {
         "Dns" { '/ip dns static set [find name="{0}"] text="{1}"' -f $Key, $Value }
         "Env" { ':global {0} "{1}"' -f $Key, $Value }
     }
 
-    if ($SetCmd) {
-        $null = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $SetCmd
-    }
+    $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $Cmd -ExpectEmptyOutput
+    return ($null -ne $Result)
 }
 
 
@@ -587,8 +793,10 @@ function Add-MikrotikManagedDevice {
         [string]$Value
     )
 
-    $cmd = '/ip firewall address-list add list="{0}" address={1}' -f $AddressListName, $Value
-    $null = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd
+    $Cmd = '/ip firewall address-list add list="{0}" address={1}' -f $AddressListName, $Value
+
+    $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $Cmd -ExpectEmptyOutput
+    return ($null -ne $Result)
 }
 
 function Set-MikrotikManagedDevice {
@@ -602,8 +810,10 @@ function Set-MikrotikManagedDevice {
     )
 
     $ListName, $OldIp = $Key -split '=', 2
-    $cmd = '/ip firewall address-list set [find list="{0}" address={1}] address={2}' -f $ListName, $OldIp, $Value
-    $null = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd
+    $Cmd = '/ip firewall address-list set [find list="{0}" address={1}] address={2}' -f $ListName, $OldIp, $Value
+
+    $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $Cmd -ExpectEmptyOutput
+    return ($null -ne $Result)
 }
 
 function Remove-MikrotikManagedDevice {
@@ -615,6 +825,8 @@ function Remove-MikrotikManagedDevice {
     )
 
     $ListName, $OldIp = $Key -split '=', 2
-    $cmd = '/ip firewall address-list remove [find list="{0}" address={1}]' -f $ListName, $OldIp
-    $null = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $cmd
+    $Cmd = '/ip firewall address-list remove [find list="{0}" address={1}]' -f $ListName, $OldIp
+
+    $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $Cmd -ExpectEmptyOutput
+    return ($null -ne $Result)
 }
