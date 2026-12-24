@@ -1,6 +1,6 @@
 ﻿######################################################################
 # ОСНОВНОЙ СКРИПТ ИНТЕРФЕЙСА (main.ps1)
-# QwertyK v2.0
+# QwertyK v2.0.1
 ######################################################################
 
 
@@ -300,8 +300,8 @@ function Invoke-Menu {
             if ($null -ne $NewValue -and $NewValue -ne $Selected.Value) {
                 if (& $Selected.SetAction $Selected.Key $NewValue) {
                     Write-Host "Значение обновлено на '$NewValue'" -ForegroundColor Green
-                    Start-Sleep -Milliseconds 1500
                 }
+                Start-Sleep -Milliseconds 1500
             }
         }
         # вариант 2: нет SetAction, но есть ClickAction -> выполняем действие

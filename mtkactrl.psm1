@@ -1,6 +1,6 @@
 ﻿######################################################################
 # МОДУЛЬ ДАННЫХ И ЛОГИКИ MIKROTIK (mtkactrl.psm1)
-# QwertyK v2.0
+# QwertyK v2.0.1
 ######################################################################
 
 $ScriptId = "24c6d2ba"
@@ -732,9 +732,15 @@ function Set-MikrotikParam {
         return $false
     }
 
+    # TODO для строковых значений ($Value), если они появятся, нужно будет делать экранирование кавычек и прочих символов
+    if ($Meta.Type -eq "String") {
+        Write-Warning "Строковые параметры пока не поддерживаются."
+        return $false
+    }
+
     $Cmd = switch ($Meta.Storage) {
         "Dns" { '/ip dns static set [find name="{0}"] text="{1}"' -f $Key, $Value }
-        "Env" { ':global {0} "{1}"' -f $Key, $Value }
+        "Env" { ':global {0} {1}; :log info "Parental control: {0} set to {1}"' -f $Key, $Value }
     }
 
     $Result = Invoke-MikrotikSSHCommand -SessionId $Session.SessionId -Command $Cmd -ExpectEmptyOutput
